@@ -13,6 +13,8 @@ use Acencyril\ToolGuardBundle\Command\GatewayCommand;
 use Acencyril\ToolGuardBundle\Command\RulesCommand;
 use Acencyril\ToolGuardBundle\Command\StopCommand;
 use Acencyril\ToolGuardBundle\Controller\ApprovalsController;
+use Acencyril\ToolGuardBundle\Decider\Decider;
+use Acencyril\ToolGuardBundle\Decider\TypeSafeDecider;
 use Acencyril\ToolGuardBundle\DependencyInjection\GuardPass;
 use Acencyril\ToolGuardBundle\Event\ApprovalRequested;
 use Acencyril\ToolGuardBundle\Event\ToolCallDecided;
@@ -33,6 +35,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Symfony\Component\Notifier\NotifierInterface;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service_locator;
@@ -91,11 +94,25 @@ final class ToolGuardBundle extends AbstractBundle
                         ->thenInvalid('An MCP server belongs to one agent only.')
                     ->end()
                 ->end()
+                ->arrayNode('decider')->info('The decision model #[PolicyCheck] asks, after the rules in code (optional)')->addDefaultsIfNotSet()
+                    ->children()
+                        ->scalarNode('service')->defaultNull()->info('The id of your own Decider service; takes precedence over typesafe')->end()
+                        ->arrayNode('typesafe')->info('TypeSafe AI\'s Jev (https://typesafe.ai), through symfony/http-client')->canBeEnabled()
+                            ->children()
+                                ->scalarNode('api_key')->defaultValue('%env(default::TYPESAFE_API_KEY)%')->info('Missing or empty: every #[PolicyCheck] call is refused')->end()
+                                ->scalarNode('model')->defaultValue(TypeSafeDecider::MODEL)->info('A versioned model id, so a threshold is read against one version')->end()
+                                ->scalarNode('base_url')->defaultValue(TypeSafeDecider::BASE_URL)->end()
+                                ->floatNode('timeout')->defaultValue(3.0)->min(0.1)->info('Seconds; past it the call is refused')->end()
+                                ->scalarNode('http_client')->defaultValue('http_client')->end()
+                            ->end()
+                        ->end()
+                    ->end()
+                ->end()
                 ->enumNode('unknown_agent')->values(['deny', 'allow'])->defaultValue('deny')->info('A call from no declared agent, once agents are declared')->end()
             ->end();
     }
 
-    /** @param array{approvals_dir: string, journal: string, stops_file: string, approver_role: string, cache: string, max_pending_per_user: int, expire_after: int, four_eyes: bool, mode: string, lock_factory: string, agents: array<string, array{tools: list<string>, mcp_servers: list<string>}>, unknown_agent: string, ntfy: array{enabled: bool, topic_url?: string, approvals_url?: ?string, token?: ?string}, notifier: array{enabled: bool, importance?: string, channels?: list<string>, approvals_url?: ?string}} $config */
+    /** @param array{approvals_dir: string, journal: string, stops_file: string, approver_role: string, cache: string, max_pending_per_user: int, expire_after: int, four_eyes: bool, mode: string, lock_factory: string, agents: array<string, array{tools: list<string>, mcp_servers: list<string>}>, unknown_agent: string, decider: array{service: ?string, typesafe: array{enabled: bool, api_key: ?string, model: string, base_url: string, timeout: float, http_client: string}}, ntfy: array{enabled: bool, topic_url?: string, approvals_url?: ?string, token?: ?string}, notifier: array{enabled: bool, importance?: string, channels?: list<string>, approvals_url?: ?string}} $config */
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
         $expire = 0 === $config['expire_after'] ? null : $config['expire_after'];
@@ -117,12 +134,26 @@ final class ToolGuardBundle extends AbstractBundle
         $s->alias(StopStore::class, FilesystemStopStore::class);
         $s->set(StopButton::class)->args([service(StopStore::class), service(Journal::class)])->public();
         $s->set(CurrentUser::class)->args([service('security.token_storage')->nullOnInvalid()]);
+        $decider = null;
+        if (null !== $config['decider']['service']) {
+            $decider = service($config['decider']['service']);
+        } elseif ($config['decider']['typesafe']['enabled']) {
+            if (!interface_exists(HttpClientInterface::class)) {
+                throw new \LogicException('tool_guard.decider.typesafe needs Symfony HttpClient: composer require symfony/http-client');
+            }
+            $t = $config['decider']['typesafe'];
+            $s->set(TypeSafeDecider::class)->args([service($t['http_client']), $t['api_key'], $t['model'], $t['base_url'], $t['timeout']]);
+            $decider = service(TypeSafeDecider::class);
+        }
+        if (null !== $decider) {
+            $s->alias(Decider::class, (string) $decider);
+        }
         $s->set(Guard::class)->args([
             service(ApprovalStore::class), service(Journal::class),
             service('security.authorization_checker')->nullOnInvalid(), service($config['cache'])->nullOnInvalid(), service('event_dispatcher')->nullOnInvalid(), $config['max_pending_per_user'],
             service($config['lock_factory'])->nullOnInvalid(), $config['mode'], $expire,
             array_map(static fn (array $a) => ['tools' => $a['tools']], $config['agents']), 'allow' === $config['unknown_agent'],
-            service(StopStore::class),
+            service(StopStore::class), $decider,
         ]);
         $s->set(GuardedInvoker::class)->args([service(Guard::class), service(CurrentUser::class), service_locator([])])->public();
         $s->set(Approver::class)->args([service(ApprovalStore::class), service_locator([]), service(Journal::class), service('event_dispatcher')->nullOnInvalid(), $expire, $config['four_eyes'], service(StopStore::class)]);
