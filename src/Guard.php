@@ -9,8 +9,12 @@ use Acencyril\ToolGuardBundle\Approval\ApprovalStore;
 use Acencyril\ToolGuardBundle\Attribute\AllowedValues;
 use Acencyril\ToolGuardBundle\Attribute\Granted;
 use Acencyril\ToolGuardBundle\Attribute\Limit;
+use Acencyril\ToolGuardBundle\Attribute\PolicyCheck;
 use Acencyril\ToolGuardBundle\Attribute\RateLimit;
 use Acencyril\ToolGuardBundle\Attribute\RequiresApproval;
+use Acencyril\ToolGuardBundle\Decider\Decider;
+use Acencyril\ToolGuardBundle\Decider\DeciderAnswer;
+use Acencyril\ToolGuardBundle\Decider\DeciderQuestion;
 use Acencyril\ToolGuardBundle\Event\ApprovalRequested;
 use Acencyril\ToolGuardBundle\Event\ToolCallDecided;
 use Acencyril\ToolGuardBundle\Event\ToolCallRefused;
@@ -43,6 +47,11 @@ use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
  * allowed — an agent never gets every right of the person talking to it. Checked right after
  * #[Granted], on every tool, guarded or not, as soon as one agent is declared.
  *
+ * Last, and only when every rule above let the call run, the optional #[PolicyCheck]: a decision
+ * model (Decider) reads the call and the policy and answers allow or block with a probability. A
+ * rule that refuses always wins; the decider can only make a decision stricter. Unsure (below the
+ * threshold): refused, or held for a human. No answer: refused.
+ *
  * Observe mode (mode: observe) applies no rule: every call runs (unless a human pressed stop), and
  * the journal records what enforce mode would have done ("would": deny or pending). Turn it on in
  * production first, read the journal, then enforce.
@@ -52,7 +61,7 @@ final class Guard
     public const ENFORCE = 'enforce';
     public const OBSERVE = 'observe';
 
-    /** @var array<string, array{granted: list<Granted>, limits: list<Limit>, rate: ?RateLimit, approval: ?RequiresApproval}> */
+    /** @var array<string, array{granted: list<Granted>, limits: list<Limit>, rate: ?RateLimit, approval: ?RequiresApproval, check: ?PolicyCheck}> */
     private array $rules = [];
 
     public function __construct(
@@ -69,6 +78,7 @@ final class Guard
         private readonly array $agents = [],
         private readonly bool $allowUnknownAgent = false,
         private readonly ?StopStore $stops = null,
+        private readonly ?Decider $decider = null,
     ) {
         if (!\in_array($mode, [self::ENFORCE, self::OBSERVE], true)) {
             throw new \InvalidArgumentException(sprintf('Tool Guard mode must be "%s" or "%s".', self::ENFORCE, self::OBSERVE));
@@ -82,12 +92,13 @@ final class Guard
     public function decide(Invocation $call, ?array $rules = null): Decision
     {
         $stopped = $this->stopped($call);
-        $decision = $stopped ?? $this->evaluate($call, null === $rules ? null : $rules + ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null]);
+        $decision = $stopped ?? $this->evaluate($call, null === $rules ? null : $rules + ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null, 'check' => null]);
+        $check = $decision->check;
         $would = null;
         if (null === $stopped && self::OBSERVE === $this->mode && !$decision->allowed()) {
             [$would, $decision] = [$decision, Decision::allow()];
         } elseif (Decision::PENDING === $decision->verdict) {
-            $decision = $this->hold($call, (string) $decision->reason);
+            $decision = $this->hold($call, (string) $decision->reason)->withCheck($check);
         }
         $entry = [
             'event' => 'call', 'channel' => $call->channel, 'tool' => $call->tool, 'user' => $call->user,
@@ -101,6 +112,9 @@ final class Guard
         }
         if (null !== $stopped) {
             $entry['stopped'] = true;
+        }
+        if (null !== $check) {
+            $entry['check'] = $check;
         }
         $this->journal->record($entry);
         if (Decision::DENY === $decision->verdict) {
@@ -135,6 +149,11 @@ final class Guard
         if (null !== $r['approval']) {
             $out[] = '#[RequiresApproval]'.(null === $r['approval']->reason ? '' : ' '.$r['approval']->reason);
         }
+        if (null !== $pc = $r['check']) {
+            $out[] = sprintf('#[PolicyCheck] "%s" by %s, sure at %s, otherwise: %s', $pc->question,
+                null === $this->decider ? 'no decider configured (every call refused)' : $this->decider->name(),
+                self::scalar($pc->threshold), PolicyCheck::APPROVAL === $pc->uncertain ? 'held for a human' : 'refused');
+        }
 
         return $out;
     }
@@ -151,7 +170,7 @@ final class Guard
         }
         $r = $this->rules($class, $method);
 
-        return [] !== $r['granted'] || [] !== $r['limits'] || [] !== $r['values'] || null !== $r['rate'] || null !== $r['approval'];
+        return [] !== $r['granted'] || [] !== $r['limits'] || [] !== $r['values'] || null !== $r['rate'] || null !== $r['approval'] || null !== $r['check'];
     }
 
     /**
@@ -248,8 +267,44 @@ final class Guard
         if (null !== $hold) {
             return Decision::pending($hold, '');
         }
+        if (null !== $r['check']) {
+            return $this->policyCheck($call, $r['check']);
+        }
 
         return Decision::allow();
+    }
+
+    /**
+     * The decision model, asked once every rule in code let the call run. It can refuse or hold, never
+     * let through what a rule stopped; no answer refuses.
+     */
+    private function policyCheck(Invocation $call, PolicyCheck $pc): Decision
+    {
+        if (null === $this->decider) {
+            return Decision::deny('#[PolicyCheck] needs a decider and none is configured (tool_guard.decider)')
+                ->withCheck(['verdict' => 'error', 'probability' => null, 'model' => null, 'error' => 'no decider configured']);
+        }
+        try {
+            $a = $this->decider->decide(new DeciderQuestion($call->tool, $call->arguments, $pc->policy, $pc->question, $call->user, $call->agent));
+        } catch (\Throwable $e) {
+            $a = DeciderAnswer::error($e::class);
+        }
+        if ($a->failed()) {
+            return Decision::deny(sprintf('the policy check could not decide (%s)', $a->error))
+                ->withCheck(['verdict' => 'error', 'probability' => null, 'model' => $a->model, 'error' => (string) $a->error]);
+        }
+        $check = ['verdict' => (string) $a->choice, 'probability' => $a->probability, 'model' => $a->model];
+        $sure = sprintf('%s at %s', $a->choice, self::scalar(round((float) $a->probability, 4)));
+        if ($a->probability < $pc->threshold) {
+            $why = sprintf('the policy check is not sure enough (%s, below %s)', $sure, self::scalar($pc->threshold));
+
+            return (PolicyCheck::APPROVAL === $pc->uncertain ? Decision::pending($why, '') : Decision::deny($why))->withCheck($check);
+        }
+        if (Decider::BLOCK === $a->choice) {
+            return Decision::deny(sprintf('the policy check judged it against the policy (%s)', $sure))->withCheck($check);
+        }
+
+        return Decision::allow()->withCheck($check);
     }
 
     /** A held call becomes a request for the approvers — unless this user already has too many waiting. */
@@ -326,7 +381,7 @@ final class Guard
         if (isset($this->rules[$key])) {
             return $this->rules[$key];
         }
-        $empty = ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null];
+        $empty = ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null, 'check' => null];
         if (!method_exists($class, $method)) {
             return $this->rules[$key] = $empty;
         }
@@ -345,6 +400,7 @@ final class Guard
             'values' => array_map(static fn ($x) => $x->newInstance(), $m->getAttributes(AllowedValues::class)),
             'rate' => $one(RateLimit::class),
             'approval' => $one(RequiresApproval::class),
+            'check' => $one(PolicyCheck::class),
         ];
     }
 

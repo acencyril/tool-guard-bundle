@@ -59,6 +59,7 @@
                         {% if c.would %}<span class="badge">observe mode: it ran</span>{% endif %}
                         {% if c.reason %}<br>{{ c.reason }}{% endif %}
                         {% if c.approval %}<br><span class="text-muted">request #{{ c.approval }}</span>{% endif %}
+                        {% if c.check %}<br><span class="text-muted text-small">policy check: {{ c.check.verdict }}{% if c.check.probability is not null %} at {{ c.check.probability }}{% endif %}{% if c.check.model %} · {{ c.check.model }}{% endif %}{% if c.check.error is defined %} · {{ c.check.error }}{% endif %}</span>{% endif %}
                     </td>
                 </tr>
             {% endfor %}

@@ -15,7 +15,15 @@ final class Decision
         public readonly string $verdict,
         public readonly ?string $reason = null,
         public readonly ?string $approvalId = null,
+        /** What #[PolicyCheck]'s decider answered, when it was asked: verdict, probability, model (and error). */
+        public readonly ?array $check = null,
     ) {
+    }
+
+    /** @param array{verdict: string, probability: ?float, model: ?string, error?: string}|null $check */
+    public function withCheck(?array $check): self
+    {
+        return new self($this->verdict, $this->reason, $this->approvalId, $check);
     }
 
     public static function allow(): self
