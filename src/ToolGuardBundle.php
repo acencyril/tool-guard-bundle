@@ -9,6 +9,11 @@ use Acencyril\ToolGuardBundle\Approval\Approver;
 use Acencyril\ToolGuardBundle\Approval\FilesystemApprovalStore;
 use Acencyril\ToolGuardBundle\Command\ApprovalsCommand;
 use Acencyril\ToolGuardBundle\Command\ResumeCommand;
+use Acencyril\ToolGuardBundle\Command\RunApprovedCommand;
+use Acencyril\ToolGuardBundle\Vigie\VigieApprovalStore;
+use Acencyril\ToolGuardBundle\Vigie\VigieClient;
+use Acencyril\ToolGuardBundle\Vigie\VigieJournal;
+use Acencyril\ToolGuardBundle\Vigie\VigieStopStore;
 use Acencyril\ToolGuardBundle\Command\GatewayCommand;
 use Acencyril\ToolGuardBundle\Command\RulesCommand;
 use Acencyril\ToolGuardBundle\Command\StopCommand;
@@ -108,11 +113,19 @@ final class ToolGuardBundle extends AbstractBundle
                         ->end()
                     ->end()
                 ->end()
+                ->arrayNode('vigie')->info('VIGIE, the control room where each service decides its own held calls: held calls, stops and journal go there')->canBeEnabled()
+                    ->children()
+                        ->scalarNode('url')->defaultValue('%env(default::TOOL_GUARD_VIGIE_URL)%')->info('VIGIE\'s API, e.g. https://vigie.example.com/api/v1')->end()
+                        ->scalarNode('token')->defaultValue('%env(default::TOOL_GUARD_VIGIE_TOKEN)%')->info('This agent\'s token, from vigie:agent:add')->end()
+                        ->floatNode('timeout')->defaultValue(5.0)->min(0.5)->end()
+                        ->scalarNode('http_client')->defaultValue('http_client')->end()
+                    ->end()
+                ->end()
                 ->enumNode('unknown_agent')->values(['deny', 'allow'])->defaultValue('deny')->info('A call from no declared agent, once agents are declared')->end()
             ->end();
     }
 
-    /** @param array{approvals_dir: string, journal: string, stops_file: string, approver_role: string, cache: string, max_pending_per_user: int, expire_after: int, four_eyes: bool, mode: string, lock_factory: string, agents: array<string, array{tools: list<string>, mcp_servers: list<string>}>, unknown_agent: string, decider: array{service: ?string, typesafe: array{enabled: bool, api_key: ?string, model: string, base_url: string, timeout: float, http_client: string}}, ntfy: array{enabled: bool, topic_url?: string, approvals_url?: ?string, token?: ?string}, notifier: array{enabled: bool, importance?: string, channels?: list<string>, approvals_url?: ?string}} $config */
+    /** @param array{approvals_dir: string, journal: string, stops_file: string, approver_role: string, cache: string, max_pending_per_user: int, expire_after: int, four_eyes: bool, mode: string, lock_factory: string, agents: array<string, array{tools: list<string>, mcp_servers: list<string>}>, unknown_agent: string, vigie: array{enabled: bool, url: string, token: string, timeout: float, http_client: string}, decider: array{service: ?string, typesafe: array{enabled: bool, api_key: ?string, model: string, base_url: string, timeout: float, http_client: string}}, ntfy: array{enabled: bool, topic_url?: string, approvals_url?: ?string, token?: ?string}, notifier: array{enabled: bool, importance?: string, channels?: list<string>, approvals_url?: ?string}} $config */
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
         $expire = 0 === $config['expire_after'] ? null : $config['expire_after'];
@@ -132,6 +145,19 @@ final class ToolGuardBundle extends AbstractBundle
         $s->alias(Journal::class, JsonlJournal::class);
         $s->set(FilesystemStopStore::class)->args([$config['stops_file']]);
         $s->alias(StopStore::class, FilesystemStopStore::class);
+        if ($config['vigie']['enabled']) {
+            if (!interface_exists(HttpClientInterface::class)) {
+                throw new \LogicException('tool_guard.vigie needs Symfony HttpClient: composer require symfony/http-client');
+            }
+            $v = $config['vigie'];
+            $s->set(VigieClient::class)->args([service($v['http_client']), $v['url'], $v['token'], $v['timeout']]);
+            $s->set(VigieApprovalStore::class)->args([service(FilesystemApprovalStore::class), service(VigieClient::class)]);
+            $s->alias(ApprovalStore::class, VigieApprovalStore::class);
+            $s->set(VigieJournal::class)->args([service(JsonlJournal::class), service(VigieClient::class)]);
+            $s->alias(Journal::class, VigieJournal::class);
+            $s->set(VigieStopStore::class)->args([service(VigieClient::class)]);
+            $s->alias(StopStore::class, VigieStopStore::class);
+        }
         $s->set(StopButton::class)->args([service(StopStore::class), service(Journal::class)])->public();
         $s->set(CurrentUser::class)->args([service('security.token_storage')->nullOnInvalid()]);
         $decider = null;
@@ -167,6 +193,7 @@ final class ToolGuardBundle extends AbstractBundle
         $s->set(StopCommand::class)->args([service(StopButton::class)])->tag('console.command');
         $s->set(GatewayCommand::class)->args([service(Guard::class), service(ApprovalStore::class), service(Journal::class), '%kernel.project_dir%'])->tag('console.command');
         $s->set(ResumeCommand::class)->args([service(StopButton::class)])->tag('console.command');
+        $s->set(RunApprovedCommand::class)->args([service(ApprovalStore::class), service(Approver::class)])->tag('console.command');
         if ($config['ntfy']['enabled']) {
             $s->set(NtfyNotifier::class)
                 ->args([service('http_client'), $config['ntfy']['topic_url'], $config['ntfy']['approvals_url'], $config['ntfy']['token'], service('logger')->nullOnInvalid()])
