@@ -28,6 +28,7 @@ final class ToolGuardDataCollector extends DataCollector
             'arguments' => $e->call->arguments, 'verdict' => $e->decision->verdict,
             'reason' => $e->wouldHave?->reason ?? $e->decision->reason, 'approval' => $e->decision->approvalId,
             'would' => $e->wouldHave?->verdict,
+            'check' => $e->wouldHave?->check ?? $e->decision->check,
         ];
     }
 

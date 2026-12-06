@@ -66,6 +66,31 @@ final class Approver
         return $this->close($a, $by);
     }
 
+    /**
+     * Runs a call a person approved somewhere else (VIGIE): approved, waiting to run, not stopped. Once:
+     * the claim lets one process run it, and the result goes back with the record.
+     */
+    public function runApproved(string $id): Approval
+    {
+        $a = $this->store->get($id) ?? throw new \InvalidArgumentException(sprintf('No request "%s".', $id));
+        if (Approval::APPROVED !== $a->status || !$a->queued || McpGateway::CLASS_MARKER === $a->class) {
+            throw new \LogicException(sprintf('Request "%s" is not waiting to run.', $id));
+        }
+        $this->notStopped($a);
+        $this->claim($a);
+        try {
+            $a->result = self::text($this->run($a));
+        } catch (\Throwable $e) {
+            $a->status = Approval::FAILED;
+            $a->result = 'Error: '.$e->getMessage();
+        }
+        $a->queued = false;
+        $this->store->save($a);
+        $this->journal->record(['event' => 'ran', 'approval' => $a->id, 'tool' => $a->tool, 'status' => $a->status, 'by' => $a->decidedBy, 'requested_by' => $a->requestedBy]);
+
+        return $a;
+    }
+
     public function reject(string $id, ?string $by): Approval
     {
         $a = $this->pending($id);

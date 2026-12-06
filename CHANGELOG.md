@@ -4,6 +4,14 @@ Versions are git tags (`v0.1.0`, `v0.2.0`), published on Packagist.
 
 ## Unreleased
 
+- **`#[PolicyCheck]`, a decision model as a second opinion (optional).** After every rule in code, never
+  instead of them: a `Decider` reads the tool, its exact arguments, who asks and the policy in words, and
+  answers allow or block with a probability. Sure allow: runs; sure block: refused; below the threshold:
+  refused, or held for a human (`uncertain: PolicyCheck::APPROVAL`); an error, a timeout or no decider:
+  refused. A rule that refuses or holds wins, and the model is then not asked.
+- `TypeSafeDecider` (TypeSafe AI's Jev, `tool_guard.decider.typesafe`, Symfony HttpClient, one try, short
+  timeout) and `tool_guard.decider.service` for your own; `FakeDecider` for tests.
+- The decision (verdict, probability, model) in the journal, the profiler panel and `debug:tool-guard`.
 - Docs: [From a manipulation to a rule](docs/attack-playbook.md), the common ways agents are talked into acting and the attribute that holds each act; install through the Symfony Flex recipe (recipes-contrib).
 
 ## 0.3.0 — 2026-11-08

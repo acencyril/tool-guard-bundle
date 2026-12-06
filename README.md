@@ -363,6 +363,26 @@ reject the held request rather than approve it after the resume, and give the re
 idempotency key (one refund per order and reason, for example) so that nothing is done twice. That is
 the app's job.
 
+## Decide in VIGIE (optional)
+
+VIGIE is a control room installed in your company: each service decides only its own held calls
+(accounting approves bank changes, customer service approves refunds), a rule can require a second
+service, and a supervision sees every agent and can stop them. With `vigie` enabled, Tool Guard
+sends its held calls, reads its stops and copies its journal there:
+
+```yaml
+tool_guard:
+    vigie:
+        enabled: true
+        url: '%env(TOOL_GUARD_VIGIE_URL)%'      # e.g. https://vigie.example.com/api/v1
+        token: '%env(TOOL_GUARD_VIGIE_TOKEN)%'  # this agent's token (vigie:agent:add)
+```
+
+- A held call waits in VIGIE, for the service the agent belongs to. If VIGIE cannot take it, it is not held here either: nothing runs.
+- The stops come from VIGIE's supervision (read every few seconds). If VIGIE cannot be reached, every call is refused: the guard fails closed.
+- An approved call runs in your app, once, with `php bin/console tool-guard:run-approved` (every minute: cron, Scheduler or a worker loop); its result goes back to VIGIE.
+- Decide in VIGIE, not on the bundle's approvals page. The journal stays local too.
+
 ## The journal
 
 Every guarded call (allowed, refused, held) and every human decision, one JSON line each, each
