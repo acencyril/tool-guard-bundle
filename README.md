@@ -642,6 +642,7 @@ tool_guard:
     cache: cache.app          # where #[RateLimit] counts (Symfony RateLimiter, fixed window)
     lock_factory: lock.factory  # counts atomically under concurrent calls (ignored if absent)
     max_pending_per_user: 3   # requests one user may have waiting for a human; more are refused
+    max_approvals_per_hour: ~ # e.g. 20: past that many questions in the hour, risky calls are refused, not asked
     expire_after: 86400       # seconds a request may wait before it can no longer be approved (0: never)
     four_eyes: false          # true: nobody approves a call made for themselves
     mode: enforce             # observe: block nothing, journal what would have been blocked
@@ -650,6 +651,12 @@ tool_guard:
 A flood of risky calls never floods the approver: a user has at most `max_pending_per_user` requests
 waiting (so at most that many phone notifications); the next ones are refused until a human decides.
 Held calls also count against `#[RateLimit]`.
+
+Confirmation fatigue is the other way in: an agent (or someone steering it) asks for dozens of harmless
+approvals, the human starts clicking yes without reading, and the risky one goes through in the pile.
+`max_approvals_per_hour` caps how many confirmations one user is asked in an hour, decided or not. Past
+it, a call that would be held is refused ("approval budget spent"), so the risky action waits for a
+calmer moment instead of landing on a tired approver. Off by default; 20 is a sensible start.
 
 The guard fails closed: a permission that cannot be checked (no security, no user) refuses, and so
 does a stop state that cannot be read.

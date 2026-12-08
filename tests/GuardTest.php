@@ -93,6 +93,22 @@ final class GuardTest extends TestCase
         self::assertSame(Decision::PENDING, $this->call('newsletter', ['subject' => 'x'], 'bob')->verdict);
     }
 
+    public function testAnApprovalBudgetStopsConfirmationFatigue(): void
+    {
+        $guard = new Guard($this->store, $this->journal, new Auth(), new ArrayAdapter(), null, 10, null, Guard::ENFORCE, 86400, [], false, null, 2);
+        $ask = fn (string $s, string $u = 'alice') => $guard->decide(new Invocation(Invocation::AGENT, 'newsletter', ShopTools::class, 'newsletter', ['subject' => $s], $u));
+        self::assertSame(Decision::PENDING, $ask('a')->verdict);
+        self::assertSame(Decision::PENDING, $ask('b')->verdict);
+        foreach ($this->store->all() as $a) {
+            $a->status = Approval::APPROVED; // decided ones still count: the human was asked
+            $this->store->save($a);
+        }
+        $d = $ask('c');
+        self::assertSame(Decision::DENY, $d->verdict);
+        self::assertStringContainsString('approval budget spent', $d->reason);
+        self::assertSame(Decision::PENDING, $ask('d', 'bob')->verdict, 'the budget is per user');
+    }
+
     public function testRateLimitPerUser(): void
     {
         for ($i = 0; $i < 3; ++$i) {

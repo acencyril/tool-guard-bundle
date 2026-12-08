@@ -69,6 +69,7 @@ final class Guard
         private readonly array $agents = [],
         private readonly bool $allowUnknownAgent = false,
         private readonly ?StopStore $stops = null,
+        private readonly ?int $maxApprovalsPerHour = null,
     ) {
         if (!\in_array($mode, [self::ENFORCE, self::OBSERVE], true)) {
             throw new \InvalidArgumentException(sprintf('Tool Guard mode must be "%s" or "%s".', self::ENFORCE, self::OBSERVE));
@@ -262,6 +263,18 @@ final class Guard
         );
         if (\count($mine) >= $this->maxPendingPerUser) {
             return Decision::deny(sprintf('%d requests already wait for a human', \count($mine)));
+        }
+        // confirmation fatigue: past a budget of questions in the hour, a tired human says yes to
+        // anything, so the risky call is refused instead of asked
+        if (null !== $this->maxApprovalsPerHour) {
+            $since = (new \DateTimeImmutable())->getTimestamp() - 3600;
+            $asked = \count(array_filter(
+                $this->approvals->all(null, 500),
+                static fn (Approval $a) => $a->requestedBy === $call->user && $a->requestedAt->getTimestamp() > $since,
+            ));
+            if ($asked >= $this->maxApprovalsPerHour) {
+                return Decision::deny(sprintf('approval budget spent: %d confirmations asked in the last hour', $asked));
+            }
         }
         $approval = Approval::for($call, $reason);
         $this->approvals->save($approval);

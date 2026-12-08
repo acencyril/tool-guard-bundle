@@ -70,6 +70,7 @@ final class ToolGuardBundle extends AbstractBundle
                     ->end()
                 ->end()
                 ->integerNode('max_pending_per_user')->defaultValue(3)->min(1)->info('Requests one user may have waiting; more are refused')->end()
+                ->integerNode('max_approvals_per_hour')->defaultNull()->min(1)->info('Confirmations one user may be asked per hour; past it, held calls are refused (confirmation fatigue). Null: no budget')->end()
                 ->integerNode('expire_after')->defaultValue(86400)->min(0)->info('Seconds a request may wait; older, it can no longer be approved (0: never expires)')->end()
                 ->booleanNode('four_eyes')->defaultFalse()->info('Nobody approves a call made for themselves')->end()
                 ->enumNode('mode')->values([Guard::ENFORCE, Guard::OBSERVE])->defaultValue(Guard::ENFORCE)->info('observe: nothing is blocked, the journal records what would have been')->end()
@@ -122,7 +123,7 @@ final class ToolGuardBundle extends AbstractBundle
             service('security.authorization_checker')->nullOnInvalid(), service($config['cache'])->nullOnInvalid(), service('event_dispatcher')->nullOnInvalid(), $config['max_pending_per_user'],
             service($config['lock_factory'])->nullOnInvalid(), $config['mode'], $expire,
             array_map(static fn (array $a) => ['tools' => $a['tools']], $config['agents']), 'allow' === $config['unknown_agent'],
-            service(StopStore::class),
+            service(StopStore::class), $config['max_approvals_per_hour'],
         ]);
         $s->set(GuardedInvoker::class)->args([service(Guard::class), service(CurrentUser::class), service_locator([])])->public();
         $s->set(Approver::class)->args([service(ApprovalStore::class), service_locator([]), service(Journal::class), service('event_dispatcher')->nullOnInvalid(), $expire, $config['four_eyes'], service(StopStore::class)]);
