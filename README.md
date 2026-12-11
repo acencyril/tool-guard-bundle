@@ -514,6 +514,14 @@ The rules sit on the tool's method, so they hold however the tool is reached:
 - **anything else** (your own execution layer, a workflow engine, a message handler, code an agent wrote):
   call the tool through `GuardedInvoker`, and the same attributes apply.
 
+**Code Mode and programmatic tool calling.** Cloudflare's Code Mode and Anthropic's Programmatic Tool Calling
+let the model write one script that chains the tools, instead of calling them one by one: cheaper, and
+nobody reads the script between two calls. Every call the script makes still reaches the tool server, so it
+still meets the rules: a refused call in the middle of the script never runs, a held one waits for a human,
+and a large refund cut into small ones runs into `#[RateLimit]` (refused and held attempts count). What the
+script loses is the model reading each refusal before the next call: write the rules on the tools, not in the
+prompt. Proved by `IntegrationTest::testAScriptThatChainsMcpCallsMeetsTheRulesAtEveryCall`.
+
 ```php
 public function __construct(private GuardedInvoker $tools) {}
 

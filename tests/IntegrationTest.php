@@ -98,6 +98,38 @@ final class IntegrationTest extends TestCase
         self::assertStringContainsString('needs a human approval', $results[3]);
     }
 
+    /**
+     * « Code Mode » (Cloudflare) and Programmatic Tool Calling (Anthropic): the model no longer calls the tools one by
+     * one, it writes one script that chains them, and nobody reads the script between two calls. Each call the script
+     * makes is still a tools/call on the MCP server, so each one still meets the rules: a refused call in the middle
+     * never runs, a held one waits, and splitting a large refund into small ones runs into the rate limit.
+     */
+    public function testAScriptThatChainsMcpCallsMeetsTheRulesAtEveryCall(): void
+    {
+        $tools = new ShopTools();
+        $handler = new GuardedReferenceHandler(new ReferenceHandler(new ServiceLocator([ShopTools::class => static fn () => $tools])), $this->guard, new CurrentUser());
+        $refund = new ToolReference(new McpTool('refund', null, ['type' => 'object'], null, null), [ShopTools::class, 'refund']);
+        $script = static fn (array $calls): array => array_map(static fn (array $a) => $handler->handle($refund, $a), $calls);
+
+        // one script: a fair refund, someone else's order, a large refund, then the large one cut into 45 € pieces
+        $results = $script([
+            ['orderId' => 'A-1', 'amount' => 20],
+            ['orderId' => 'B-7', 'amount' => 20],
+            ['orderId' => 'A-1', 'amount' => 640],
+            ['orderId' => 'A-1', 'amount' => 45],
+            ['orderId' => 'A-1', 'amount' => 45],
+            ['orderId' => 'A-1', 'amount' => 45],
+            ['orderId' => 'A-1', 'amount' => 45],
+        ]);
+
+        self::assertSame(['refund A-1 20.00', 'refund A-1 45.00'], $tools->done, 'only two refunds ran out of seven calls');
+        self::assertStringContainsString('not granted for orderId "B-7"', $results[1]->content[0]->text);
+        self::assertStringContainsString('needs a human approval', $results[2]->content[0]->text);
+        foreach ([4, 5, 6] as $i) {
+            self::assertStringContainsString('more than 3 calls in 1 hour', $results[$i]->content[0]->text, 'the pieces stop at the rate limit (refused and held attempts count too)');
+        }
+    }
+
     public function testYourOwnExecutionLayerGoesThroughTheGuardedInvoker(): void
     {
         $tools = new ShopTools();
