@@ -7,9 +7,11 @@ namespace Acencyril\ToolGuardBundle;
 use Acencyril\ToolGuardBundle\Approval\ApprovalStore;
 use Acencyril\ToolGuardBundle\Approval\Approver;
 use Acencyril\ToolGuardBundle\Approval\FilesystemApprovalStore;
+use Acencyril\ToolGuardBundle\Budget\BudgetStore;
+use Acencyril\ToolGuardBundle\Budget\FilesystemBudgetStore;
 use Acencyril\ToolGuardBundle\Command\ApprovalsCommand;
-use Acencyril\ToolGuardBundle\Command\ResumeCommand;
 use Acencyril\ToolGuardBundle\Command\GatewayCommand;
+use Acencyril\ToolGuardBundle\Command\ResumeCommand;
 use Acencyril\ToolGuardBundle\Command\RulesCommand;
 use Acencyril\ToolGuardBundle\Command\StopCommand;
 use Acencyril\ToolGuardBundle\Controller\ApprovalsController;
@@ -75,6 +77,23 @@ final class ToolGuardBundle extends AbstractBundle
                 ->booleanNode('four_eyes')->defaultFalse()->info('Nobody approves a call made for themselves')->end()
                 ->enumNode('mode')->values([Guard::ENFORCE, Guard::OBSERVE])->defaultValue(Guard::ENFORCE)->info('observe: nothing is blocked, the journal records what would have been')->end()
                 ->scalarNode('lock_factory')->defaultValue('lock.factory')->info('Symfony Lock factory counting #[RateLimit] atomically (ignored if absent)')->end()
+                ->scalarNode('budgets_file')->defaultValue('%kernel.project_dir%/var/tool_guard/budgets.json')->info('What has been spent on each budget (shared by every PHP process; keep it across deploys)')->end()
+                ->arrayNode('budgets')->info('Totals shared by the tools carrying #[Budget]. Both a maximum and an end are required: a budget without a limit is not one.')
+                    ->useAttributeAsKey('name')
+                    ->arrayPrototype()
+                        ->children()
+                            ->floatNode('max')->isRequired()->min(0)->info('The total, every call and every tool together')
+                                ->validate()->ifTrue(static fn (float $v): bool => !is_finite($v))->thenInvalid('A budget has a finite maximum.')->end()
+                            ->end()
+                            ->scalarNode('until')->isRequired()->cannotBeEmpty()->info("Quoted, e.g. '2026-12-31' (end of that day) or '2026-12-31 18:00'. A new end starts a new budget from zero")
+                                ->validate()
+                                    ->ifTrue(static fn (mixed $v): bool => !\is_string($v) || 1 !== preg_match('/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}.*)?$/', $v) || false === strtotime($v))
+                                    ->thenInvalid('A budget ends on a date, quoted: \'2026-12-31\' (%s given).')
+                                ->end()
+                            ->end()
+                        ->end()
+                    ->end()
+                ->end()
                 ->arrayNode('agents')->info('Each agent\'s own role: the tools it may call. A call runs only if the user AND the agent may make it.')
                     ->useAttributeAsKey('name')
                     ->arrayPrototype()
@@ -116,6 +135,8 @@ final class ToolGuardBundle extends AbstractBundle
         $s->alias(Journal::class, JsonlJournal::class);
         $s->set(FilesystemStopStore::class)->args([$config['stops_file']]);
         $s->alias(StopStore::class, FilesystemStopStore::class);
+        $s->set(FilesystemBudgetStore::class)->args([$config['budgets_file']]);
+        $s->alias(BudgetStore::class, FilesystemBudgetStore::class);
         $s->set(StopButton::class)->args([service(StopStore::class), service(Journal::class)])->public();
         $s->set(CurrentUser::class)->args([service('security.token_storage')->nullOnInvalid()]);
         $s->set(Guard::class)->args([
@@ -123,7 +144,7 @@ final class ToolGuardBundle extends AbstractBundle
             service('security.authorization_checker')->nullOnInvalid(), service($config['cache'])->nullOnInvalid(), service('event_dispatcher')->nullOnInvalid(), $config['max_pending_per_user'],
             service($config['lock_factory'])->nullOnInvalid(), $config['mode'], $expire,
             array_map(static fn (array $a) => ['tools' => $a['tools']], $config['agents']), 'allow' === $config['unknown_agent'],
-            service(StopStore::class), $config['max_approvals_per_hour'],
+            service(StopStore::class), $config['max_approvals_per_hour'], $config['budgets'], service(BudgetStore::class),
         ]);
         $s->set(GuardedInvoker::class)->args([service(Guard::class), service(CurrentUser::class), service_locator([])])->public();
         $s->set(Approver::class)->args([service(ApprovalStore::class), service_locator([]), service(Journal::class), service('event_dispatcher')->nullOnInvalid(), $expire, $config['four_eyes'], service(StopStore::class)]);

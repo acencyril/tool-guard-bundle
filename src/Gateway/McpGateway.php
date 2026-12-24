@@ -7,6 +7,7 @@ namespace Acencyril\ToolGuardBundle\Gateway;
 use Acencyril\ToolGuardBundle\Approval\Approval;
 use Acencyril\ToolGuardBundle\Approval\ApprovalStore;
 use Acencyril\ToolGuardBundle\Attribute\AllowedValues;
+use Acencyril\ToolGuardBundle\Attribute\Budget;
 use Acencyril\ToolGuardBundle\Attribute\Limit;
 use Acencyril\ToolGuardBundle\Attribute\RateLimit;
 use Acencyril\ToolGuardBundle\Attribute\RequiresApproval;
@@ -68,7 +69,7 @@ final class McpGateway
                 }
             }
         }
-        $rules = ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null];
+        $rules = ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null, 'budgets' => []];
         if (null === $spec) {
             $default = $config['default'] ?? 'allow';
             if ('deny' === $default) {
@@ -90,6 +91,10 @@ final class McpGateway
         }
         if (isset($spec['rate'])) {
             $rules['rate'] = new RateLimit((int) $spec['rate']['limit'], (int) $spec['rate']['per_seconds'], (string) ($spec['rate']['per'] ?? RateLimit::PER_USER));
+        }
+        foreach ((array) ($spec['budget'] ?? []) as $arg => $name) {
+            // {amount: steel}: the argument spends; ["calls"]: each call counts for 1
+            $rules['budgets'][] = new Budget((string) $name, \is_int($arg) ? null : $arg);
         }
         if (\array_key_exists('approval', $spec)) {
             $rules['approval'] = new RequiresApproval(\is_string($spec['approval']) ? $spec['approval'] : null);

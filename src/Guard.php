@@ -7,10 +7,12 @@ namespace Acencyril\ToolGuardBundle;
 use Acencyril\ToolGuardBundle\Approval\Approval;
 use Acencyril\ToolGuardBundle\Approval\ApprovalStore;
 use Acencyril\ToolGuardBundle\Attribute\AllowedValues;
+use Acencyril\ToolGuardBundle\Attribute\Budget;
 use Acencyril\ToolGuardBundle\Attribute\Granted;
 use Acencyril\ToolGuardBundle\Attribute\Limit;
 use Acencyril\ToolGuardBundle\Attribute\RateLimit;
 use Acencyril\ToolGuardBundle\Attribute\RequiresApproval;
+use Acencyril\ToolGuardBundle\Budget\BudgetStore;
 use Acencyril\ToolGuardBundle\Event\ApprovalRequested;
 use Acencyril\ToolGuardBundle\Event\ToolCallDecided;
 use Acencyril\ToolGuardBundle\Event\ToolCallRefused;
@@ -29,9 +31,9 @@ use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
  * GuardedInvoker with Invocation::HUMAN). First the stop button: a call in a stopped scope (every
  * agent, this agent, this tool — or everything) is refused before any rule is read, in every
  * mode. Then the attributes on the tool's method and class, in this order: #[Granted] (refuse),
- * #[RateLimit] (refuse), #[Limit] (refuse or hold), #[RequiresApproval] (hold). Everything is
- * decided in code: whatever the model was talked into, a refused call does not run. Each decision
- * goes to the journal.
+ * #[RateLimit] (refuse), #[Limit] (refuse or hold), #[RequiresApproval] (hold), #[Budget] (refuse:
+ * the total left, checked last so a refused call spends nothing). Everything is decided in code:
+ * whatever the model was talked into, a refused call does not run. Each decision goes to the journal.
  *
  * The text a human approves on is the policy's reason and the raw arguments, never words the
  * model wrote: the model cannot write its own justification onto the approver's screen.
@@ -52,7 +54,7 @@ final class Guard
     public const ENFORCE = 'enforce';
     public const OBSERVE = 'observe';
 
-    /** @var array<string, array{granted: list<Granted>, limits: list<Limit>, rate: ?RateLimit, approval: ?RequiresApproval}> */
+    /** @var array<string, array{granted: list<Granted>, limits: list<Limit>, rate: ?RateLimit, approval: ?RequiresApproval, budgets: list<Budget>}> */
     private array $rules = [];
 
     public function __construct(
@@ -70,6 +72,9 @@ final class Guard
         private readonly bool $allowUnknownAgent = false,
         private readonly ?StopStore $stops = null,
         private readonly ?int $maxApprovalsPerHour = null,
+        /** @var array<string, array{max: float, until: string}> */
+        private readonly array $budgets = [],
+        private readonly ?BudgetStore $spending = null,
     ) {
         if (!\in_array($mode, [self::ENFORCE, self::OBSERVE], true)) {
             throw new \InvalidArgumentException(sprintf('Tool Guard mode must be "%s" or "%s".', self::ENFORCE, self::OBSERVE));
@@ -77,13 +82,13 @@ final class Guard
     }
 
     /**
-     * @param array{granted?: list<Granted>, limits?: list<Limit>, values?: list<AllowedValues>, rate?: ?RateLimit, approval?: ?RequiresApproval}|null $rules
+     * @param array{granted?: list<Granted>, limits?: list<Limit>, values?: list<AllowedValues>, rate?: ?RateLimit, approval?: ?RequiresApproval, budgets?: list<Budget>}|null $rules
      *        rules given directly instead of read from the method's attributes (the MCP gateway's config)
      */
     public function decide(Invocation $call, ?array $rules = null): Decision
     {
         $stopped = $this->stopped($call);
-        $decision = $stopped ?? $this->evaluate($call, null === $rules ? null : $rules + ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null]);
+        $decision = $stopped ?? $this->evaluate($call, null === $rules ? null : $rules + ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null, 'budgets' => []]);
         $would = null;
         if (null === $stopped && self::OBSERVE === $this->mode && !$decision->allowed()) {
             [$would, $decision] = [$decision, Decision::allow()];
@@ -133,6 +138,10 @@ final class Guard
         foreach ($r['values'] as $av) {
             $out[] = sprintf('#[AllowedValues] %s in %s, otherwise: %s', $av->argument, implode(', ', $av->patterns), AllowedValues::DENY === $av->otherwise ? 'refused' : 'held for a human');
         }
+        foreach ($r['budgets'] as $b) {
+            $d = $this->budgets[$b->name] ?? null;
+            $out[] = sprintf('#[Budget] %s on "%s", %s', $b->argument ?? 'each call', $b->name, null === $d ? 'NOT DECLARED: every call refused' : sprintf('%s in total until %s', self::scalar($d['max']), $d['until']));
+        }
         if (null !== $r['approval']) {
             $out[] = '#[RequiresApproval]'.(null === $r['approval']->reason ? '' : ' '.$r['approval']->reason);
         }
@@ -152,7 +161,7 @@ final class Guard
         }
         $r = $this->rules($class, $method);
 
-        return [] !== $r['granted'] || [] !== $r['limits'] || [] !== $r['values'] || null !== $r['rate'] || null !== $r['approval'];
+        return [] !== $r['granted'] || [] !== $r['limits'] || [] !== $r['values'] || null !== $r['rate'] || null !== $r['approval'] || [] !== $r['budgets'];
     }
 
     /**
@@ -246,11 +255,61 @@ final class Guard
         if (null === $hold && null !== $r['approval']) {
             $hold = $r['approval']->reason ?? sprintf('every "%s" is approved by a human', $call->tool);
         }
+        // last: a call refused above spends nothing. A held call reserves its share, so a pile of
+        // requests waiting for a human can never add up to more than the budget
+        if (null !== $refused = $this->overBudget($call, $r['budgets'])) {
+            return Decision::deny($refused);
+        }
         if (null !== $hold) {
             return Decision::pending($hold, '');
         }
 
         return Decision::allow();
+    }
+
+    /**
+     * Spends what the call costs, or says why it cannot. A budget nobody declared, a date passed, an
+     * amount that is not a positive number, a count that cannot be read: refused.
+     *
+     * @param list<Budget> $budgets
+     */
+    private function overBudget(Invocation $call, array $budgets): ?string
+    {
+        if ([] === $budgets) {
+            return null;
+        }
+        $wants = $names = [];
+        foreach ($budgets as $b) {
+            $d = $this->budgets[$b->name] ?? null;
+            if (null === $d || null === $this->spending) {
+                return sprintf('no budget "%s" has been set', $b->name);
+            }
+            if (new \DateTimeImmutable() > self::end($d['until'])) {
+                return sprintf('the budget "%s" ended on %s', $b->name, $d['until']);
+            }
+            $v = null === $b->argument ? 1 : ($call->arguments[$b->argument] ?? null);
+            if (!is_numeric($v) || !is_finite((float) $v) || (float) $v < 0) {
+                return sprintf('"%s" must be a positive number', $b->argument);
+            }
+            // a new end date is a new budget and starts from zero; a new maximum alone is not
+            $key = $b->name.'@'.$d['until'];
+            $wants[$key] = ['amount' => ($wants[$key]['amount'] ?? 0.0) + (float) $v, 'max' => (float) $d['max']];
+            $names[$key] = $b->name;
+        }
+        try {
+            $short = $this->spending->spend($wants);
+        } catch (\Throwable) {
+            return 'the budgets cannot be read';
+        }
+
+        return null === $short ? null : sprintf('budget "%s": %s asked, %s left of %s', $names[$short['key']],
+            self::scalar($wants[$short['key']]['amount']), self::scalar(max(0.0, round($wants[$short['key']]['max'] - $short['spent'], 6))), self::scalar($wants[$short['key']]['max']));
+    }
+
+    /** "2026-12-31" runs to the end of that day; with a time, to that time. */
+    public static function end(string $until): \DateTimeImmutable
+    {
+        return 1 === preg_match('/^\d{4}-\d{2}-\d{2}$/', $until) ? new \DateTimeImmutable($until.' 23:59:59') : new \DateTimeImmutable($until);
     }
 
     /** A held call becomes a request for the approvers — unless this user already has too many waiting. */
@@ -332,14 +391,14 @@ final class Guard
         return $factory->create($who)->consume()->isAccepted();
     }
 
-    /** @return array{granted: list<Granted>, limits: list<Limit>, rate: ?RateLimit, approval: ?RequiresApproval} */
+    /** @return array{granted: list<Granted>, limits: list<Limit>, rate: ?RateLimit, approval: ?RequiresApproval, budgets: list<Budget>} */
     private function rules(string $class, string $method): array
     {
         $key = $class.'::'.$method;
         if (isset($this->rules[$key])) {
             return $this->rules[$key];
         }
-        $empty = ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null];
+        $empty = ['granted' => [], 'limits' => [], 'values' => [], 'rate' => null, 'approval' => null, 'budgets' => []];
         if (!method_exists($class, $method)) {
             return $this->rules[$key] = $empty;
         }
@@ -358,6 +417,7 @@ final class Guard
             'values' => array_map(static fn ($x) => $x->newInstance(), $m->getAttributes(AllowedValues::class)),
             'rate' => $one(RateLimit::class),
             'approval' => $one(RequiresApproval::class),
+            'budgets' => array_map(static fn ($x) => $x->newInstance(), $m->getAttributes(Budget::class)),
         ];
     }
 

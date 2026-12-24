@@ -209,6 +209,7 @@ and the history of calls: it happens where the call runs, not at the door.
 |---|---|
 | `#[Granted(attribute, subject: 'arg')]` | Symfony Security decides, with the tool argument as subject (your voters). On MCP tools too. |
 | `#[Limit('arg', max, above: deny\|approval, min: …)]` | A numeric ceiling (and floor: no refund of -500 €). Missing, not a number or infinite: refused (a limit can't be skipped by leaving the argument out). A rule on an argument the method doesn't take fails the build. |
+| `#[Budget('name', 'arg')]` | A total shared by several tools, with a mandatory end. Nobody set it: refused. |
 | `#[RateLimit(n, seconds, per: user\|tool)]` | Ten refunds of 49 € are not one of 490 € — unless you count them. |
 | `#[RequiresApproval(reason)]` | Every call waits for a human. |
 
@@ -254,6 +255,41 @@ recommends, and what Tool Guard does and does not cover, is in [docs/recommendat
 
 - **Refused:** `Refused by policy: amount 5000 is above the limit of 1000. Do not retry…` — the tool never ran.
 - **Held:** `This action needs a human approval… Request 3f9a12c0 has been sent to the team; it is NOT done yet.`
+
+## Budgets: when someone asks for "as many as possible"
+
+"Make as many paperclips as possible" is a goal with no end, and someone will always write one. The
+fix can't be to hope they won't. So the person who writes the goal is not the one who sets the limit:
+
+```php
+#[Budget('money', 'amount')]      // spends "amount" on the money budget
+public function buySteel(float $amount): string { /* … */ }
+
+#[Budget('money', 'price')]       // another tool, the same money
+public function buyMachine(float $price): string { /* … */ }
+
+#[Budget('paperclips', 'quantity')]
+public function produce(int $quantity): string { /* … */ }
+```
+
+```yaml
+tool_guard:
+    budgets:
+        money:      { max: 500,   until: '2026-12-31' }
+        paperclips: { max: 10000, until: '2026-12-31' }
+```
+
+- **A total, not a ceiling per call.** `#[Limit]` lets a thousand calls of 49 € through; a budget counts
+  them together, across every tool naming it and every PHP process.
+- **No limit, no action.** A budget that isn't in the configuration refuses the call. `max` and `until`
+  are both required, and `max` has to be finite.
+- **It ends.** Past the date the calls stop. A new end date starts a new budget from zero; raising `max`
+  keeps the count.
+- **A held call reserves its share**, so requests waiting for a human never add up to more than the total.
+  A rejected request doesn't give it back.
+
+What it doesn't do: a budget only counts the tools that carry it. If the agent can also place an order
+by email, the email tool needs its own rule. And it doesn't change what the agent wants.
 
 ## Human approval
 
@@ -550,6 +586,7 @@ with the gateway, which starts the real server and relays every message, except 
     "send_email": {"allowed_values": {"to": ["*@mycompany.com"]}},
     "delete_*": {"deny": "deleting mail is not allowed"},
     "create_payment": {"limit": {"amount": {"max": 50, "above": "approval", "min": 0}}},
+    "buy_*": {"budget": {"amount": "money"}},
     "search": {"rate": {"limit": 30, "per_seconds": 60}}
   }
 }
@@ -651,6 +688,8 @@ tool_guard:
     lock_factory: lock.factory  # counts atomically under concurrent calls (ignored if absent)
     max_pending_per_user: 3   # requests one user may have waiting for a human; more are refused
     max_approvals_per_hour: ~ # e.g. 20: past that many questions in the hour, risky calls are refused, not asked
+    budgets: {}               # totals for #[Budget]: { money: { max: 500, until: '2026-12-31' } }
+    budgets_file: '%kernel.project_dir%/var/tool_guard/budgets.json'  # what was spent; keep it across deploys
     expire_after: 86400       # seconds a request may wait before it can no longer be approved (0: never)
     four_eyes: false          # true: nobody approves a call made for themselves
     mode: enforce             # observe: block nothing, journal what would have been blocked

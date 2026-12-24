@@ -4,6 +4,9 @@ Versions are git tags (`v0.1.0`, `v0.2.0`), published on Packagist.
 
 ## Unreleased
 
+- **Budgets.** `#[Budget('money', 'amount')]`: a total shared by every tool naming it, not a ceiling per
+  call. The maximum and the end date are set in `tool_guard.budgets`, both required; a budget nobody
+  set refuses the call. Works on agent tools, MCP tools and behind the gateway.
 - **Confirmation fatigue.** `max_approvals_per_hour` (off by default): past that many confirmations asked of one user in the hour, a call that would be held is refused instead of asked.
 - Docs: [From a manipulation to a rule](docs/attack-playbook.md), the common ways agents are talked into acting and the attribute that holds each act; install through the Symfony Flex recipe (recipes-contrib).
 

@@ -6,6 +6,7 @@ namespace Acencyril\ToolGuardBundle\DependencyInjection;
 
 use Acencyril\ToolGuardBundle\Approval\Approver;
 use Acencyril\ToolGuardBundle\Attribute\AllowedValues;
+use Acencyril\ToolGuardBundle\Attribute\Budget;
 use Acencyril\ToolGuardBundle\Attribute\Granted;
 use Acencyril\ToolGuardBundle\Attribute\Limit;
 use Acencyril\ToolGuardBundle\Attribute\RateLimit;
@@ -28,7 +29,7 @@ use Symfony\Component\DependencyInjection\Reference;
  */
 final class GuardPass implements CompilerPassInterface
 {
-    private const ATTRIBUTES = [Granted::class, Limit::class, AllowedValues::class, RateLimit::class, RequiresApproval::class];
+    private const ATTRIBUTES = [Granted::class, Limit::class, AllowedValues::class, RateLimit::class, RequiresApproval::class, Budget::class];
     public const AS_TOOL = 'Symfony\\AI\\Agent\\Toolbox\\Attribute\\AsTool';
     public const MCP_TOOL = 'Mcp\\Capability\\Attribute\\McpTool';
 
@@ -170,6 +171,10 @@ final class GuardPass implements CompilerPassInterface
         foreach ($m->getAttributes(Granted::class) as $a) {
             $subject = $a->newInstance()->subject;
             null !== $subject && $named[] = $subject;
+        }
+        foreach ($m->getAttributes(Budget::class) as $a) {
+            $arg = $a->newInstance()->argument;
+            null !== $arg && $named[] = $arg;
         }
         foreach ($named as $arg) {
             if (!\in_array($arg, $params, true)) {
