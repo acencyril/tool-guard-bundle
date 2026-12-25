@@ -47,3 +47,8 @@ inside `demo/`, and link the upstream issue from it, as `demo/src/ToolParameters
 
 Follow the surrounding code: `declare(strict_types=1)`, `final` classes, constructor promotion,
 `readonly` where it fits, typed everything. Comments say *why*, not what the code already says.
+
+## Releases
+
+A change in `src/` or `config/` comes with its line in `CHANGELOG.md`. To release, turn "Unreleased" into a
+version and its date: the `release` workflow runs the tests, tags it and publishes the notes.

@@ -4,11 +4,23 @@ Versions are git tags (`v0.1.0`, `v0.2.0`), published on Packagist.
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-25
+
 - **Budgets.** `#[Budget('money', 'amount')]`: a total shared by every tool naming it, not a ceiling per
   call. The maximum and the end date are set in `tool_guard.budgets`, both required; a budget nobody
-  set refuses the call. Works on agent tools, MCP tools and behind the gateway.
+  set refuses the call. Works on agent tools, MCP tools and behind the gateway. It only counts the tools
+  that carry it: a path left without it (an email to a supplier, say) is not covered.
+- **MCP gateway.** `tool-guard:gateway` stands in front of an MCP server you did not write: rules read from
+  a configuration file, a fingerprint of each tool, a tool that appears, changes or gives the model orders
+  cannot be called until a person trusts it, held calls run by the gateway once a human approves.
+- **`#[AllowedValues]`.** An argument must be in a list (or match a pattern); otherwise refused, or held for a human.
 - **Confirmation fatigue.** `max_approvals_per_hour` (off by default): past that many confirmations asked of one user in the hour, a call that would be held is refused instead of asked.
+- **Code Mode.** A script chaining MCP calls meets the rules at every call (test and README).
+- **Attack corpus.** The common manipulations replayed by the tests, with and without Tool Guard, and a mode
+  that counts them against a real model.
 - Docs: [From a manipulation to a rule](docs/attack-playbook.md), the common ways agents are talked into acting and the attribute that holds each act; install through the Symfony Flex recipe (recipes-contrib).
+- Security: the locked dependencies of the demo and the tests updated on 2026-12-02, 12-03, 12-17 and 12-22; CI
+  audits what a project installs today.
 
 ## 0.3.0 — 2026-11-08
 

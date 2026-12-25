@@ -19,8 +19,8 @@ more.
 
 | Version | Supported |
 |---------|-----------|
-| 0.3.x   | ✅        |
-| < 0.3   | ❌        |
+| 0.4.x   | ✅        |
+| < 0.4   | ❌        |
 
 Tool Guard runs on PHP 8.2 to 8.4 and Symfony 7.3, 7.4 and 8.x. Every PHP version is tested on each
 push, with `composer audit` on the dependencies (see `.github/workflows/tests.yml`).
