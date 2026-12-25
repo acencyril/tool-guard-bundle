@@ -51,4 +51,4 @@ Follow the surrounding code: `declare(strict_types=1)`, `final` classes, constru
 ## Releases
 
 A change in `src/` or `config/` comes with its line in `CHANGELOG.md`. To release, turn "Unreleased" into a
-version and its date: the `release` workflow runs the tests, tags it and publishes the notes.
+version and its date, then Actions, `release`, "Run workflow": it runs the tests, tags and publishes the notes.

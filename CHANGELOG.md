@@ -19,7 +19,7 @@ Versions are git tags (`v0.1.0`, `v0.2.0`), published on Packagist.
 - **Attack corpus.** The common manipulations replayed by the tests, with and without Tool Guard, and a mode
   that counts them against a real model.
 - Docs: [From a manipulation to a rule](docs/attack-playbook.md), the common ways agents are talked into acting and the attribute that holds each act; install through the Symfony Flex recipe (recipes-contrib).
-- Security: the locked dependencies of the demo and the tests updated on 2026-12-02, 12-03, 12-17 and 12-22; CI
+- Security: the locked dependencies of the demo and the tests updated in December, for PHP 8.2 and up again; CI
   audits what a project installs today.
 
 ## 0.3.0 — 2026-11-08
